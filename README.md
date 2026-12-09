@@ -16,6 +16,17 @@ Klick umschalten.
 
 ## Installation (Plasma 6)
 
+**Debian, Ubuntu, Kubuntu (apt):** einmal die [Paketquelle](https://epiklal.github.io/apt) eintragen, dann installieren –
+Updates kommen danach mit den normalen System-Updates:
+
+```sh
+curl -fsSL https://epiklal.github.io/apt/epiklal-archive-keyring.gpg | sudo tee /usr/share/keyrings/epiklal-archive-keyring.gpg >/dev/null
+curl -fsSL https://epiklal.github.io/apt/epiklal.sources | sudo tee /etc/apt/sources.list.d/epiklal.sources >/dev/null
+sudo apt update && sudo apt install multitheme
+```
+
+**Andere Systeme:**
+
 1. `multitheme.plasmoid` aus den
    [Releases](../../releases/latest) herunterladen.
 2. Rechtsklick auf die Kontrollleiste → **Miniprogramme hinzufügen** →
@@ -86,6 +97,15 @@ screen, GTK/Kvantum styling, Konsole profiles and autostart entries.
   German and French (translations in `po/`, more are welcome)
 - Switching restarts the Plasma shell for a few seconds (panels disappear and
   come back); a notification announces it
+
+**Install with apt (Debian, Ubuntu, Kubuntu):** add the [package source](https://epiklal.github.io/apt) once,
+then updates arrive with your normal system updates:
+
+```sh
+curl -fsSL https://epiklal.github.io/apt/epiklal-archive-keyring.gpg | sudo tee /usr/share/keyrings/epiklal-archive-keyring.gpg >/dev/null
+curl -fsSL https://epiklal.github.io/apt/epiklal.sources | sudo tee /etc/apt/sources.list.d/epiklal.sources >/dev/null
+sudo apt update && sudo apt install multitheme
+```
 
 Install: download `multitheme.plasmoid` from the
 [releases](../../releases/latest), then right-click the panel → *Add Widgets* →
