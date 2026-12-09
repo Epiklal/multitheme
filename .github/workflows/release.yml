@@ -1,0 +1,33 @@
+# Baut bei jedem Versions-Tag (z.B. v1.2.2) multitheme.plasmoid und das .deb-Paket
+# und haengt beide an das GitHub-Release. Die gemeinsame Paketquelle (Epiklal/apt)
+# holt sich das .deb von dort.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bauen
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          [ "$GITHUB_REF_TYPE" = tag ] || V=""
+          ./build.sh
+          ./build-deb.sh $V
+          dpkg-deb --info dist/*.deb
+      - name: An Release haengen
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --title "Multitheme ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" multitheme.plasmoid dist/*.deb --clobber
