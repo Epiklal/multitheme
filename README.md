@@ -1,8 +1,8 @@
 # Multitheme
 
 Mehrere komplette KDE-Plasma-„Welten“ auf einem Rechner: Panels, Hintergrund,
-Farben, Icons, Akzentfarbe, Terminal-Einstellungen und Autostart – mit einem
-Klick umschalten.
+Farben, Icons, Akzentfarbe, Terminal-Einstellungen und Autostart. Umgeschaltet
+wird mit einem Klick.
 
 *English below.* · KDE Store: <https://store.kde.org/p/2381234/>
 
@@ -84,7 +84,7 @@ Deutsch und Französisch. Übersetzungen liegen in `po/` – `./build.sh` kompil
 ## English
 
 Keep several complete Plasma desktops ("worlds") and switch between them with
-one click. A world is not just the global theme, but panels and their widgets,
+one click. Besides the global theme, a world holds panels and their widgets,
 wallpaper, colours, icons, fonts, window decorations, cursor, splash and lock
 screen, GTK/Kvantum styling, Konsole profiles and autostart entries.
 
