@@ -32,6 +32,7 @@ import gettext
 import glob
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -211,10 +212,14 @@ def backup_once():
     if marker.exists():
         return
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(marker, "w:gz") as tar:
+    # Erst fertig schreiben, dann umbenennen: ein abgebrochenes Archiv gälte sonst
+    # beim nächsten Mal als vorhandenes Backup.
+    tmp = marker.with_name(marker.name + ".tmp")
+    with tarfile.open(tmp, "w:gz") as tar:
         for rel in tracked_paths():
             if (HOME / rel).exists():
                 tar.add(HOME / rel, arcname=rel)
+    tmp.rename(marker)
     print(_("Backup of the original state: {path}").format(path=marker))
 
 
@@ -225,6 +230,9 @@ def shell_is_service():
 
 
 def stop_plasma(announce=True):
+    # Wird jetzt das Terminal geschlossen, trotzdem zu Ende machen – sonst bleibt
+    # Plasma gestoppt.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     # Panels verschwinden gleich für ein paar Sekunden – vorher Bescheid sagen,
     # sonst sieht der Neustart wie ein Absturz aus.
     if announce:
@@ -517,9 +525,10 @@ Exec={link} next
     run("kbuildsycoca6")
     print(_("Installed: {path} and 'Multitheme' in the application menu.").format(path=link))
 
-    # Läuft das Skript schon aus dem installierten Widget, gibt es nichts zu installieren
-    installed = HOME / ".local/share/plasma/plasmoids" / WIDGET_ID
-    if WIDGET_SRC.is_dir() and WIDGET_SRC != installed.resolve():
+    # Läuft das Skript schon aus dem installierten Widget (auch dem aus dem .deb),
+    # gibt es nichts zu installieren
+    installed = [(d / WIDGET_ID).resolve() for d in WIDGET_DIRS]
+    if WIDGET_SRC.is_dir() and WIDGET_SRC not in installed:
         mode = "-u" if widget_installed() else "-i"
         run("kpackagetool6", "-t", "Plasma/Applet", mode, str(WIDGET_SRC), check=True)
         print(_("Panel widget 'Multitheme' installed."))
