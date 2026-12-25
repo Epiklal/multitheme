@@ -155,3 +155,15 @@ msgstr "Panel-Widget 'Multitheme' installiert."
 
 msgid "Usage: multitheme {cmd} {args}"
 msgstr "Aufruf: multitheme {cmd} {args}"
+
+msgid "extra-paths: '{path}' ignored (must be a path inside ~)."
+msgstr "extra-paths: '{path}' ignoriert (muss ein Pfad innerhalb von ~ sein)."
+
+msgid "Multitheme is busy with another switch – try again in a moment."
+msgstr "Multitheme ist gerade mit einem anderen Wechsel beschäftigt – gleich noch einmal versuchen."
+
+msgid "The last switch was interrupted – restoring '{name}' instead of saving the half-finished state."
+msgstr "Der letzte Wechsel wurde abgebrochen – stelle '{name}' wieder her, statt den halbfertigen Zustand zu sichern."
+
+msgid "Error: {error}"
+msgstr "Fehler: {error}"

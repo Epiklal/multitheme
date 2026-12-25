@@ -155,3 +155,15 @@ msgstr "Widget de tableau de bord « Multitheme » installé."
 
 msgid "Usage: multitheme {cmd} {args}"
 msgstr "Utilisation : multitheme {cmd} {args}"
+
+msgid "extra-paths: '{path}' ignored (must be a path inside ~)."
+msgstr "extra-paths : « {path} » ignoré (doit être un chemin à l’intérieur de ~)."
+
+msgid "Multitheme is busy with another switch – try again in a moment."
+msgstr "Multitheme est occupé par un autre changement – réessayez dans un instant."
+
+msgid "The last switch was interrupted – restoring '{name}' instead of saving the half-finished state."
+msgstr "Le dernier changement a été interrompu – restauration de « {name} » au lieu d’enregistrer l’état inachevé."
+
+msgid "Error: {error}"
+msgstr "Erreur : {error}"

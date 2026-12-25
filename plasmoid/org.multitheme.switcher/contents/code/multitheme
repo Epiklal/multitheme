@@ -24,10 +24,12 @@ with a click). It is added to the panel once per world; if you remove it
 there, it stays gone.
 
 More paths per world: one line per path in ~/.config/multitheme/extra-paths
-(relative to ~, e.g. ".config/fish/conf.d/colors.fish").
+(relative to ~, e.g. ".config/fish/conf.d/colors.fish"; paths outside ~ are
+ignored).
 
 Messages follow the system language (English, German, French).
 """
+import fcntl
 import gettext
 import glob
 import os
@@ -43,6 +45,10 @@ HOME = Path.home()
 DATA_DIR = HOME / ".local/share/multitheme"
 WORLDS_DIR = DATA_DIR / "worlds"
 STATE_FILE = DATA_DIR / "current"
+# Existiert, solange eine Welt nach ~ zurückgespielt wird. Bleibt sie nach einem
+# Abbruch liegen, ist ~ ein Mix aus zwei Welten und darf nicht gesichert werden.
+PENDING_FILE = DATA_DIR / "switch-pending"
+LOCK_FILE = DATA_DIR / "lock"
 EXTRA_PATHS_FILE = HOME / ".config/multitheme/extra-paths"
 DEFAULT_FRESH_THEME = "org.kde.breezedark.desktop"
 SHELL_SERVICE = "plasma-plasmashell.service"
@@ -140,11 +146,44 @@ def plasma_script(js):
                "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", "string:" + js)
 
 
+_warned = set()
+
+
+def safe_rel(line):
+    """Eintrag aus extra-paths als Pfad relativ zu ~ – oder None, wenn er dort
+    nichts zu suchen hat. Ein absoluter Pfad oder '..' würde sonst beim
+    Spiegeln das Original löschen, '.' sogar ganz ~."""
+    p = line[2:] if line.startswith("~/") else line
+    # HOME / "/etc/x" ergibt "/etc/x"; normpath löst ".." auf
+    path = Path(os.path.normpath(HOME / p))
+    try:
+        rel = path.relative_to(HOME)
+    except ValueError:
+        return None
+    if rel == Path("."):
+        return None
+    # Die eigenen Daten (und Ordner darüber) dürfen nicht mitgespiegelt werden
+    for own in (DATA_DIR, EXTRA_PATHS_FILE):
+        if path == own or path in own.parents or own in path.parents:
+            return None
+    return str(rel)
+
+
 def tracked_paths():
     paths = list(TRACKED)
     if EXTRA_PATHS_FILE.exists():
-        paths += [l.strip() for l in EXTRA_PATHS_FILE.read_text().splitlines()
-                  if l.strip() and not l.startswith("#")]
+        for line in EXTRA_PATHS_FILE.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            rel = safe_rel(line)
+            if rel is None:
+                if line not in _warned:
+                    _warned.add(line)
+                    print("  ! " + _("extra-paths: '{path}' ignored (must be a path inside ~).").format(
+                        path=line), file=sys.stderr)
+            elif rel not in paths:
+                paths.append(rel)
     return paths
 
 
@@ -176,8 +215,23 @@ def world_dir(name):
     return WORLDS_DIR / name
 
 
+def side_dir(kind, name):
+    """Nebenordner für atomare Wechsel: .tmp-NAME, .old-NAME, .trash-NAME.
+    Fangen mit '.' an und sind daher nie gültige Weltnamen."""
+    return WORLDS_DIR / f".{kind}-{name}"
+
+
 def world_names():
-    return sorted(p.name for p in WORLDS_DIR.iterdir() if p.is_dir()) if WORLDS_DIR.exists() else []
+    if not WORLDS_DIR.exists():
+        return []
+    return sorted(p.name for p in WORLDS_DIR.iterdir() if p.is_dir() and not p.name.startswith("."))
+
+
+def write_atomic(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
 
 
 def current():
@@ -185,8 +239,12 @@ def current():
 
 
 def set_current(name):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(name)
+    write_atomic(STATE_FILE, name)
+
+
+def pending():
+    """Ziel eines abgebrochenen Wechsels ('' wenn keiner abgebrochen ist)."""
+    return PENDING_FILE.read_text().strip() if PENDING_FILE.exists() else ""
 
 
 def check_name(name):
@@ -194,7 +252,93 @@ def check_name(name):
         sys.exit(_("Invalid name '{name}' (no '/', not empty, must not start with '.').").format(name=name))
 
 
+# --- Sperre und atomares Sichern -------------------------------------------
+
+_lock = None
+
+
+def lock():
+    """Nur ein Multitheme-Lauf auf einmal, sonst überschreiben sich zwei Wechsel
+    gegenseitig. Kurz warten, falls gerade nur 'running' nachschaut."""
+    global _lock
+    if _lock:
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    f = open(LOCK_FILE, "w")
+    for _i in range(30):
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            time.sleep(0.1)
+    else:
+        f.close()
+        sys.exit(_("Multitheme is busy with another switch – try again in a moment."))
+    _lock = f
+    cleanup_side_dirs()
+
+
+def is_running():
+    if not LOCK_FILE.exists():
+        return False
+    with open(LOCK_FILE) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def cleanup_side_dirs():
+    """Reste abgebrochener Läufe aufräumen (nur mit Sperre aufrufen)."""
+    if not WORLDS_DIR.exists():
+        return
+    for p in WORLDS_DIR.iterdir():
+        if p.name.startswith(".old-"):
+            target = world_dir(p.name[len(".old-"):])
+            if target.exists():
+                remove(p)
+            else:
+                # Abbruch zwischen den beiden Umbenennungen: alte Sicherung zurück
+                p.rename(target)
+        elif p.name.startswith((".tmp-", ".trash-")):
+            remove(p)
+
+
+def save_world(name):
+    """~ in die Welt sichern: erst komplett in einen Nebenordner, dann tauschen.
+    Bricht das ab (Platte voll, kill), bleibt die alte Sicherung unberührt."""
+    target, tmp, old = world_dir(name), side_dir("tmp", name), side_dir("old", name)
+    remove(tmp)
+    try:
+        if target.is_dir():
+            # Nicht getrackte Dateien (z. B. die Widget-Markierung) mitnehmen
+            shutil.copytree(target, tmp, symlinks=True)
+        else:
+            tmp.mkdir(parents=True)
+        mirror(HOME, tmp)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    if target.is_dir():
+        target.rename(old)
+    tmp.rename(target)
+    remove(old)
+
+
+def copy_world(src, name):
+    tmp = side_dir("tmp", name)
+    remove(tmp)
+    try:
+        shutil.copytree(world_dir(src), tmp, symlinks=True)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    tmp.rename(world_dir(name))
+
+
 def require_world(name):
+    check_name(name)
     if not world_dir(name).is_dir():
         sys.exit(_("World '{name}' does not exist. Available: {worlds}").format(
             name=name, worlds=", ".join(world_names()) or "-"))
@@ -323,6 +467,33 @@ def notify_everything():
     run("pkill", "-USR1", "-x", "kitty")  # kitty lädt seine Config neu
 
 
+def restore_world(name):
+    """Welt nach ~ zurückspielen und aktiv setzen. Nur bei gestoppter plasmashell.
+
+    Das lässt sich nicht atomar machen – darum wird vorher vermerkt, wohin es
+    geht. Bricht es ab, sichert der nächste Lauf den halben Mix in ~ nicht,
+    sondern spielt die Welt einfach noch einmal ein."""
+    write_atomic(PENDING_FILE, name)
+    push_look(world_dir(name))
+    mirror(world_dir(name), HOME)
+    notify_everything()
+    set_current(name)
+    PENDING_FILE.unlink()
+
+
+def interrupted():
+    """Ziel eines abgebrochenen Wechsels, oder '' wenn ~ in Ordnung ist."""
+    target = pending()
+    if not target:
+        return ""
+    if not world_dir(target).is_dir():
+        # Ziel gibt es nicht mehr: die zuletzt aktive Welt ist vollständig gesichert
+        target = current()
+    print(_("The last switch was interrupted – restoring '{name}' instead of saving the half-finished state.").format(
+        name=target), file=sys.stderr)
+    return target
+
+
 # --- Befehle ----------------------------------------------------------------
 
 def widget_installed():
@@ -345,6 +516,7 @@ def ensure_widget(name):
 
 
 def cmd_init(name):
+    lock()
     if current():
         sys.exit(_("There already is a current world ('{name}'). New world: 'multitheme new NAME'.").format(
             name=current()))
@@ -353,40 +525,48 @@ def cmd_init(name):
     # Kein Shell-Neustart: der erste Klick soll nicht wie ein Absturz aussehen.
     # Ein paar Sekunden altes Layout auf der Platte ist egal – jeder Wechsel
     # sichert die aktuelle Welt ohnehin erst bei gestoppter Shell neu.
-    mirror(HOME, world_dir(name))
+    save_world(name)
     set_current(name)
     print(_("The current desktop is now the world '{name}'.").format(name=name))
 
 
 def cmd_save():
+    lock()
     name = require_current()
+    broken = interrupted()
     stop_plasma()
     try:
-        mirror(HOME, world_dir(name))
+        if broken:
+            restore_world(broken)
+        else:
+            save_world(name)
     finally:
         start_plasma()
-    print(_("World '{name}' saved.").format(name=name))
+    if not broken:
+        print(_("World '{name}' saved.").format(name=name))
 
 
 def cmd_switch(name):
+    lock()
     require_world(name)
     cur = require_current()
     backup_once()
+    broken = interrupted()
     print(_("Switching {old} → {new} …").format(old=cur, new=name))
     stop_plasma()
     try:
-        mirror(HOME, world_dir(cur))
-        push_look(world_dir(name))
-        mirror(world_dir(name), HOME)
-        notify_everything()
+        # Nach einem Abbruch ist ~ ein Mix – die alte Welt ist schon vollständig gesichert
+        if not broken:
+            save_world(cur)
+        restore_world(name)
     finally:
         start_plasma()
-    set_current(name)
     ensure_widget(name)
     print(_("Done. Some things (e.g. the Kvantum style) only apply to open apps after a restart."))
 
 
 def cmd_new(name, *opts):
+    lock()
     check_name(name)
     if world_dir(name).exists():
         sys.exit(_("World '{name}' already exists.").format(name=name))
@@ -394,17 +574,25 @@ def cmd_new(name, *opts):
     fresh = bool(opts) and opts[0] in ("--fresh", "--frisch")
     lnf = opts[1] if fresh and len(opts) > 1 else DEFAULT_FRESH_THEME
     backup_once()
+    broken = interrupted()
 
     stop_plasma()
     try:
-        mirror(HOME, world_dir(cur))
-        shutil.copytree(world_dir(cur), world_dir(name), symlinks=True)
+        if broken:
+            # ~ ist ein Mix: die neue Welt aus der sauberen Sicherung kopieren
+            copy_world(broken, name)
+        else:
+            save_world(cur)
+            copy_world(cur, name)
         if fresh:
             # Frisches Layout hat kein Widget – gleich wieder einsetzen
             remove(world_dir(name) / WIDGET_MARKER)
+        if broken:
+            restore_world(name)
+        else:
+            set_current(name)
     finally:
         start_plasma()
-    set_current(name)
 
     if fresh:
         print(_("Resetting '{name}' to a fresh Plasma with {theme} …").format(name=name, theme=lnf))
@@ -422,7 +610,7 @@ def cmd_new(name, *opts):
             run("kwriteconfig6", "--file", "kdeglobals", "--group", "Icons", "--key", "Theme", icons)
             push_look(HOME)
             notify_everything()
-            mirror(HOME, world_dir(name))
+            save_world(name)
         finally:
             start_plasma()
         ensure_widget(name)
@@ -431,6 +619,7 @@ def cmd_new(name, *opts):
 
 
 def cmd_next():
+    lock()
     names = world_names()
     if len(names) < 2:
         sys.exit(_("There are fewer than two worlds."))
@@ -474,6 +663,7 @@ def cmd_list():
 
 
 def cmd_rename(old, new):
+    lock()
     require_world(old)
     check_name(new)
     if world_dir(new).exists():
@@ -481,15 +671,28 @@ def cmd_rename(old, new):
     world_dir(old).rename(world_dir(new))
     if current() == old:
         set_current(new)
+    if pending() == old:
+        write_atomic(PENDING_FILE, new)
     print(_("World '{old}' is now called '{new}'.").format(old=old, new=new))
 
 
 def cmd_delete(name):
+    lock()
     require_world(name)
-    if name == current():
+    if name in (current(), pending()):
         sys.exit(_("The active world cannot be deleted – switch first."))
-    shutil.rmtree(world_dir(name))
+    # Erst wegbenennen: ein halb gelöschter Ordner sähe sonst wie eine Welt aus
+    trash = side_dir("trash", name)
+    world_dir(name).rename(trash)
+    shutil.rmtree(trash)
     print(_("World '{name}' deleted.").format(name=name))
+
+
+def cmd_running():
+    """Für das Widget: Exit-Code 0, solange ein Wechsel läuft."""
+    if not is_running():
+        sys.exit(1)
+    print("running")
 
 
 def cmd_install():
@@ -540,7 +743,7 @@ def main(argv):
     cmds = {"init": (cmd_init, 1), "new": (cmd_new, 1), "switch": (cmd_switch, 1),
             "apply": (cmd_switch, 1), "delete": (cmd_delete, 1), "save": (cmd_save, 0),
             "next": (cmd_next, 0), "menu": (cmd_menu, 0), "list": (cmd_list, 0),
-            "rename": (cmd_rename, 2),
+            "rename": (cmd_rename, 2), "running": (cmd_running, 0),
             "install": (cmd_install, 0)}
     if not argv:
         argv = ["menu"]
@@ -556,6 +759,11 @@ def main(argv):
         # Ohne Terminal (Widget, Menü) sähe man Fehler sonst nie
         if isinstance(e.code, str) and not sys.stderr.isatty():
             notify("multitheme", e.code, "dialog-error")
+        raise
+    except Exception as e:
+        # z. B. Platte voll – auch das soll man ohne Terminal sehen
+        if not sys.stderr.isatty():
+            notify("multitheme", _("Error: {error}").format(error=e), "dialog-error")
         raise
 
 

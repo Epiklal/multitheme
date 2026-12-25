@@ -57,7 +57,31 @@ PlasmoidItem {
         busyText = text
         const cmd = tool + " " + args
         // Ohne systemd-Benutzersitzung reicht eine eigene Sitzung
-        exec("systemd-run --user --collect --quiet " + cmd + " || setsid -f " + cmd + " >/dev/null 2>&1")
+        exec("systemd-run --user --collect --quiet " + cmd + " || setsid -f " + cmd + " >/dev/null 2>&1",
+             () => busyWatch.restart())
+    }
+
+    // Klappt der Wechsel, startet die Shell neu und das Widget mit ihr. Bricht er
+    // vorher ab (Welt fehlt, schon ein Wechsel aktiv, …), passiert das nie – also
+    // nachsehen, ob noch einer läuft, und sonst wieder freigeben.
+    Timer {
+        id: busyWatch
+        interval: 1500
+        repeat: true
+        property int idle: 0
+        onRunningChanged: if (running) idle = 0
+        onTriggered: root.exec(root.tool + " running", (code) => {
+            if (!root.busyText) {
+                busyWatch.stop()
+            } else if (code === 0) {
+                busyWatch.idle = 0
+            } else if (++busyWatch.idle >= 2) {
+                // Zweimal hintereinander nichts – auch ein träger Start ist dann durch
+                busyWatch.stop()
+                root.busyText = ""
+                root.refresh()
+            }
+        })
     }
 
     function refresh() {
